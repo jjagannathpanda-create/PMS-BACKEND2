@@ -76,9 +76,9 @@ def receive_store_transfer(
     transfer_id: int,
     payload: TransferReceiveRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_roles(UserRole.PHARMACIST)),
 ) -> TransferResponse:
-    """Mark an In Transit shipment as Arrived and add stock to Pharmacy Store."""
+    """Mark an In Transit shipment as Arrived and add stock to Pharmacy Store (Pharmacist only)."""
     return receive_transfer(
         db=db, transfer_id=transfer_id, payload=payload, current_user=current_user
     )

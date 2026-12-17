@@ -189,7 +189,7 @@ def add_stock_to_warehouse(
             quantity_before=before_qty,
             quantity_after=batch.quantity,
             reference="WH-DIRECT-IN",
-            notes=payload.notes or "Direct stock entry into Warehouse",
+            notes=payload.notes or "Direct stock entry into Indent",
         )
         db.commit()
         db.refresh(batch)

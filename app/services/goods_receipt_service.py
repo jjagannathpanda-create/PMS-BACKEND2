@@ -631,6 +631,15 @@ def build_grn_pdf(grn: GoodsReceipt) -> BytesIO:
         leading=12,
     )
 
+    right_bold_style = ParagraphStyle(
+        "GRNRightBold",
+        parent=styles["Normal"],
+        fontName="Helvetica-Bold",
+        fontSize=10,
+        alignment=2,
+        textColor=colors.HexColor("#065F46"),
+    )
+
     elements = [
         Paragraph("PharmaCore MS — Goods Receipt Note (GRN)", title_style),
         Paragraph(
@@ -679,10 +688,12 @@ def build_grn_pdf(grn: GoodsReceipt) -> BytesIO:
     elements.extend([meta_table, Spacer(1, 6 * mm)])
 
     table_rows: list[list[object]] = [
-        ["#", "Medicine (SKU)", "Batch", "Expiry", "Ordered", "Received", "Short"],
+        ["#", "Medicine (SKU)", "Batch", "Expiry", "Ord", "Rec", "Short", "Unit Price", "Total"],
     ]
+    grand_total = Decimal("0.00")
     for idx, line in enumerate(grn.items, start=1):
         shortage = max(0, line.ordered_qty - line.received_qty) if line.ordered_qty is not None else 0
+        grand_total += line.line_total
         table_rows.append(
             [
                 str(idx),
@@ -695,12 +706,14 @@ def build_grn_pdf(grn: GoodsReceipt) -> BytesIO:
                 str(line.ordered_qty) if line.ordered_qty is not None else "—",
                 str(line.received_qty),
                 str(shortage) if line.ordered_qty is not None else "—",
+                f"Rs. {line.unit_cost:.2f}",
+                f"Rs. {line.line_total:.2f}",
             ]
         )
 
     line_table = Table(
         table_rows,
-        colWidths=[8 * mm, 66 * mm, 28 * mm, 24 * mm, 18 * mm, 18 * mm, 16 * mm],
+        colWidths=[7 * mm, 46 * mm, 22 * mm, 20 * mm, 12 * mm, 12 * mm, 11 * mm, 23 * mm, 25 * mm],
         repeatRows=1,
     )
     line_table.setStyle(
@@ -711,13 +724,34 @@ def build_grn_pdf(grn: GoodsReceipt) -> BytesIO:
                 ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
                 ("FONTSIZE", (0, 0), (-1, -1), 8.5),
                 ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#D1D5DB")),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                 ("ALIGN", (4, 1), (-1, -1), "RIGHT"),
                 ("TOPPADDING", (0, 0), (-1, -1), 5),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
             ]
         )
     )
-    elements.append(line_table)
+    elements.extend([line_table, Spacer(1, 5 * mm)])
+
+    summary_table = Table(
+        [
+            [
+                Paragraph("Total GRN Value:", right_bold_style),
+                Paragraph(f"Rs. {round_money(grand_total):.2f}", right_bold_style),
+            ]
+        ],
+        colWidths=[140 * mm, 38 * mm],
+    )
+    summary_table.setStyle(
+        TableStyle(
+            [
+                ("LINEABOVE", (0, 0), (-1, 0), 0.8, colors.HexColor("#065F46")),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ]
+        )
+    )
+    elements.append(summary_table)
 
     doc.build(elements)
     buffer.seek(0)

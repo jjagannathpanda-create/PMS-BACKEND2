@@ -253,13 +253,13 @@ def _allocate_and_deduct_warehouse_batches(
                 if batch is None or batch.item_id != line.item_id:
                     raise HTTPException(
                         status_code=status.HTTP_400_BAD_REQUEST,
-                        detail=f"Selected batch #{pick.batch_id} is not available in Warehouse for '{item.name}'",
+                        detail=f"Selected batch #{pick.batch_id} is not available in Indent for '{item.name}'",
                     )
                 if batch.quantity < pick.quantity:
                     raise HTTPException(
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail=(
-                            f"Insufficient Warehouse stock in batch '{batch.batch_number}' for '{item.name}' "
+                            f"Insufficient Indent stock in batch '{batch.batch_number}' for '{item.name}' "
                             f"(requested {pick.quantity}, available {batch.quantity})"
                         ),
                     )
@@ -300,7 +300,7 @@ def _allocate_and_deduct_warehouse_batches(
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=(
-                        f"Insufficient non-expired Warehouse stock for '{item.name}' (SKU {item.sku}): "
+                        f"Insufficient non-expired Indent stock for '{item.name}' (SKU {item.sku}): "
                         f"requested {line.quantity}, available {available}"
                     ),
                 )
@@ -356,7 +356,7 @@ def create_transfer(
     if payload.mode == "direct_send" and current_user.role != UserRole.ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Admin users can send stock directly from Warehouse",
+            detail="Only Admin users can send stock directly from Indent",
         )
 
     try:
@@ -539,7 +539,12 @@ def receive_transfer(
     payload: TransferReceiveRequest,
     current_user: User,
 ) -> TransferResponse:
-    """Confirm arrival of an In Transit shipment and add stock to Pharmacy Store."""
+    """Confirm arrival of an In Transit shipment and add stock to Pharmacy Store (Pharmacist only)."""
+    if current_user.role != UserRole.PHARMACIST:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Pharmacist users can confirm arrival of an In Transit shipment",
+        )
     try:
         transfer = (
             db.execute(
@@ -726,7 +731,7 @@ def cancel_transfer(
                         quantity_before=before_qty,
                         quantity_after=src_batch.quantity,
                         reference=f"CANCEL-{transfer.transfer_number}",
-                        notes=payload.notes or "In-transit shipment recalled to Warehouse",
+                        notes=payload.notes or "In-transit shipment recalled to Indent",
                     )
 
         transfer.status = TransferStatus.CANCELLED
@@ -771,6 +776,20 @@ def build_transfer_pdf(transfer: StockTransfer) -> BytesIO:
         textColor=colors.HexColor("#4B5563"),
         leading=13,
     )
+    normal_style = ParagraphStyle(
+        "TransferBody",
+        parent=styles["Normal"],
+        fontSize=8,
+        leading=10,
+    )
+    right_bold_style = ParagraphStyle(
+        "TransferRightBold",
+        parent=styles["Normal"],
+        fontName="Helvetica-Bold",
+        fontSize=10,
+        alignment=2,
+        textColor=colors.HexColor("#065F46"),
+    )
 
     status_label = transfer.status.value.replace("_", " ").title()
     elements = [
@@ -796,9 +815,10 @@ def build_transfer_pdf(transfer: StockTransfer) -> BytesIO:
         Spacer(1, 10),
     ]
 
-    table_data: list[list[str]] = [
-        ["#", "SKU", "Medicine", "Batch", "Expiry", "Req", "Sent", "Arrived", "Short"]
+    table_data: list[list[object]] = [
+        ["#", "Medicine (SKU)", "UOM", "Batch", "Expiry", "Req", "Sent", "Arr", "Short", "Unit Price", "Total"]
     ]
+    grand_total = Decimal("0.00")
     for idx, line in enumerate(transfer.items, start=1):
         shortage = (
             max(0, line.dispatched_qty - line.received_qty)
@@ -810,23 +830,41 @@ def build_transfer_pdf(transfer: StockTransfer) -> BytesIO:
             if line.batch_number
             else ("Not Sent" if transfer.status != TransferStatus.REQUESTED else "Pending")
         )
+        valued_qty = (
+            line.received_qty
+            if transfer.status == TransferStatus.ARRIVED
+            else line.dispatched_qty
+        )
+        has_price = transfer.status != TransferStatus.REQUESTED and line.dispatched_qty > 0
+        line_total = (
+            round_money(Decimal(valued_qty) * line.unit_cost)
+            if has_price
+            else Decimal("0.00")
+        )
+        grand_total += line_total
+
         table_data.append(
             [
                 str(idx),
-                line.item.sku,
-                f"{line.item.name} ({line.item.unit})",
-                batch_label,
+                Paragraph(
+                    f"{escape(line.item.name)}<br/><font size='6.5' color='#6B7280'>{escape(line.item.sku)}</font>",
+                    normal_style,
+                ),
+                escape(line.item.unit),
+                escape(batch_label),
                 line.expiry_date.strftime("%d %b %Y") if line.expiry_date else "—",
                 str(line.requested_qty),
                 str(line.dispatched_qty),
                 str(line.received_qty),
                 str(shortage) if transfer.status == TransferStatus.ARRIVED else "—",
+                f"Rs. {line.unit_cost:.2f}" if has_price else "—",
+                f"Rs. {line_total:.2f}" if has_price else "—",
             ]
         )
 
     table = Table(
         table_data,
-        colWidths=[10 * mm, 22 * mm, 47 * mm, 25 * mm, 23 * mm, 13 * mm, 13 * mm, 14 * mm, 11 * mm],
+        colWidths=[7 * mm, 38 * mm, 13 * mm, 19 * mm, 19 * mm, 10 * mm, 10 * mm, 10 * mm, 10 * mm, 20 * mm, 22 * mm],
         repeatRows=1,
     )
     table.setStyle(
@@ -835,17 +873,44 @@ def build_transfer_pdf(transfer: StockTransfer) -> BytesIO:
                 ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#065F46")),
                 ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
                 ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                ("FONTSIZE", (0, 0), (-1, -1), 8.5),
+                ("FONTSIZE", (0, 0), (-1, -1), 7.5),
                 ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#D1D5DB")),
                 ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F9FAFB")]),
                 ("ALIGN", (5, 1), (-1, -1), "RIGHT"),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("TOPPADDING", (0, 0), (-1, -1), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ("LEFTPADDING", (0, 0), (-1, -1), 3),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 3),
             ]
         )
     )
-    elements.append(table)
+    elements.extend([table, Spacer(1, 5 * mm)])
+
+    summary_table = Table(
+        [
+            [
+                Paragraph("Total Indent Value:", right_bold_style),
+                Paragraph(
+                    f"Rs. {round_money(grand_total):.2f}"
+                    if transfer.status != TransferStatus.REQUESTED
+                    else "Pending Dispatch",
+                    right_bold_style,
+                ),
+            ]
+        ],
+        colWidths=[136 * mm, 42 * mm],
+    )
+    summary_table.setStyle(
+        TableStyle(
+            [
+                ("LINEABOVE", (0, 0), (-1, 0), 0.8, colors.HexColor("#065F46")),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ]
+        )
+    )
+    elements.append(summary_table)
     doc.build(elements)
     buffer.seek(0)
     return buffer
