@@ -16,7 +16,7 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, Tabl
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from app.models.goods_receipt import GoodsReceipt
+from app.models.goods_receipt import GoodsReceipt, GoodsReceiptItem
 from app.models.import_log import ImportType
 from app.models.item import Item
 from app.models.purchase_order import (
@@ -34,6 +34,7 @@ from app.schemas.purchase_order import (
     POLineInput,
     POResponse,
     POUpdateRequest,
+    VendorLastPriceInfo,
 )
 from app.schemas.stock import ExcelImportSummary, ImportRowError
 from app.services.billing_utils import round_money
@@ -165,6 +166,73 @@ def list_pos(
         )
     pos = db.execute(stmt).scalars().all()
     return [to_po_response(po) for po in pos]
+
+
+def get_vendor_last_prices(db: Session, vendor_id: int) -> dict[int, VendorLastPriceInfo]:
+    """Return the latest GRN (or fallback non-cancelled PO) unit cost per medicine for a vendor."""
+    vendor = db.get(Vendor, vendor_id)
+    if vendor is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Vendor not found")
+
+    prices: dict[int, VendorLastPriceInfo] = {}
+
+    grn_rows = db.execute(
+        select(
+            GoodsReceiptItem.item_id,
+            GoodsReceiptItem.unit_cost,
+            GoodsReceipt.grn_number,
+            GoodsReceipt.received_date,
+        )
+        .join(GoodsReceipt, GoodsReceiptItem.grn_id == GoodsReceipt.id)
+        .where(
+            GoodsReceipt.vendor_id == vendor_id,
+            GoodsReceiptItem.unit_cost > 0,
+        )
+        .order_by(
+            GoodsReceipt.received_date.desc(),
+            GoodsReceipt.created_at.desc(),
+            GoodsReceiptItem.id.desc(),
+        )
+    ).all()
+
+    for item_id, unit_cost, grn_number, received_date in grn_rows:
+        if item_id not in prices:
+            prices[item_id] = VendorLastPriceInfo(
+                unit_cost=round_money(unit_cost),
+                source="grn",
+                reference=grn_number,
+                recorded_date=received_date,
+            )
+
+    po_rows = db.execute(
+        select(
+            PurchaseOrderItem.item_id,
+            PurchaseOrderItem.expected_unit_cost,
+            PurchaseOrder.po_number,
+            PurchaseOrder.created_at,
+        )
+        .join(PurchaseOrder, PurchaseOrderItem.purchase_order_id == PurchaseOrder.id)
+        .where(
+            PurchaseOrder.vendor_id == vendor_id,
+            PurchaseOrder.status != PurchaseOrderStatus.CANCELLED,
+            PurchaseOrderItem.expected_unit_cost > 0,
+        )
+        .order_by(
+            PurchaseOrder.created_at.desc(),
+            PurchaseOrderItem.id.desc(),
+        )
+    ).all()
+
+    for item_id, expected_unit_cost, po_number, created_at in po_rows:
+        if item_id not in prices:
+            prices[item_id] = VendorLastPriceInfo(
+                unit_cost=round_money(expected_unit_cost),
+                source="po",
+                reference=po_number,
+                recorded_date=created_at.date(),
+            )
+
+    return prices
 
 
 def _recalculate_po_total(po: PurchaseOrder) -> None:

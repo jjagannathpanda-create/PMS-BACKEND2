@@ -10,6 +10,7 @@ from app.schemas.purchase_order import (
     POCreateRequest,
     POResponse,
     POUpdateRequest,
+    VendorLastPriceInfo,
 )
 from app.schemas.stock import ExcelImportSummary
 from app.services.purchase_order_service import (
@@ -20,6 +21,7 @@ from app.services.purchase_order_service import (
     delete_po,
     export_po_xlsx,
     get_po_or_404,
+    get_vendor_last_prices,
     list_pos,
     mark_po_sent,
     process_po_import,
@@ -74,6 +76,16 @@ def add_purchase_order(
 ) -> POResponse:
     """Create a Purchase Order manually or from an approved PR (Admin only)."""
     return create_po(db=db, payload=payload, current_user=current_user)
+
+
+@router.get("/last-prices", response_model=dict[int, VendorLastPriceInfo])
+def get_last_vendor_prices(
+    vendor_id: int = Query(..., gt=0),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles(UserRole.ADMIN)),
+) -> dict[int, VendorLastPriceInfo]:
+    """Return the most recent GRN/PO unit price per medicine for a vendor (Admin only)."""
+    return get_vendor_last_prices(db=db, vendor_id=vendor_id)
 
 
 @router.get("/{po_id}", response_model=POResponse)
